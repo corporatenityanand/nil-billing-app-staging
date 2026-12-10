@@ -446,7 +446,7 @@ body{background:var(--bg)}
   </nav>
 
   <div class="viewbar" role="group" aria-label="View settings">
-    <label>As on <input type="date" id="asOn"></label><button id="btnToday" class="small">Today</button>
+    <label title="Ages and the forecast count from this date. It follows today's date unless you pick another one.">As on <input type="date" id="asOn"> <span id="asOnNote" class="sub"></span></label><button id="btnToday" class="small" title="Go back to following today's date">Today</button>
     <label>Credit days <input type="number" id="credit" min="0" max="365" step="5"></label>
     <label title="Proformas carry no recorded deductions yet. When on, expected TDS and retention are estimated from each client's history, and advance recovery from its mobilisation advance, so the proforma figure is money you can really expect."><input type="checkbox" id="est"> Net proformas of expected deductions</label>
     <label title="Show or hide the entries marked direct, everywhere in the tool"><input type="checkbox" id="showD"> Show direct</label>
@@ -725,14 +725,14 @@ const round2 = n => Math.round(n * 100) / 100;
 const uid = () => "x" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 
 /* ---------- state ---------- */
-let S = { pis: [], dbills: [], receipts: [], advances: [], boq: [], work: [], commits: [], pipe: [], wos: [], checks: [], bdocs: [], ralines: [], advbills: [], reqs: [], mtypes: [], mdocs: [], rapps: [], lots: [], ldocs: [], sas: [], srecs: [], overrides: {}, deleted: {}, payAdj: {}, billEdits: {}, settings: { credit: 30, est: true, showD: true, asOn: DATA.asOn } };
+let S = { pis: [], dbills: [], receipts: [], advances: [], boq: [], work: [], commits: [], pipe: [], wos: [], checks: [], bdocs: [], ralines: [], advbills: [], reqs: [], mtypes: [], mdocs: [], rapps: [], lots: [], ldocs: [], sas: [], srecs: [], overrides: {}, deleted: {}, payAdj: {}, billEdits: {}, settings: { credit: 30, est: true, showD: true, asOn: DATA.asOn, asOnMode: "today", asOnPinned: "" } };
 const showD = () => S.settings.showD !== false;
 const vr = () => S.receipts.filter(r => showD() || r.mode !== "D");
 let saveTimer = null;
 
 function normalize(o) {
   if (o) o = JSON.parse(JSON.stringify(o));   // snapshot data can be read-only; always work on a copy
-  const n = { pis: [], dbills: [], receipts: [], advances: [], boq: [], work: [], commits: [], pipe: [], wos: [], checks: [], bdocs: [], ralines: [], advbills: [], reqs: [], mtypes: [], mdocs: [], rapps: [], lots: [], ldocs: [], sas: [], srecs: [], overrides: {}, deleted: {}, payAdj: {}, billEdits: {}, settings: { credit: 30, est: true, showD: true, asOn: DATA.asOn } };
+  const n = { pis: [], dbills: [], receipts: [], advances: [], boq: [], work: [], commits: [], pipe: [], wos: [], checks: [], bdocs: [], ralines: [], advbills: [], reqs: [], mtypes: [], mdocs: [], rapps: [], lots: [], ldocs: [], sas: [], srecs: [], overrides: {}, deleted: {}, payAdj: {}, billEdits: {}, settings: { credit: 30, est: true, showD: true, asOn: DATA.asOn, asOnMode: "today", asOnPinned: "" } };
   if (!o) return n;
   n.advances = Array.isArray(o.advances) ? o.advances : [];
   n.boq = Array.isArray(o.boq) ? o.boq : [];
@@ -934,8 +934,10 @@ async function loadAll() {
   n.reqs = raw.requisites.map(r => Object.assign(r, { phase: WO_PH[r.phase] ? r.phase : "bill", dueDay: r.dueDay || "", ord: +r.ord || 0 }));
   raw.overrides.forEach(o => { n.overrides[o.billId] = { status: o.status, billno: o.billno, manual: true, tds: toNum(o.tds, 0), ret: toNum(o.ret, 0), adv: toNum(o.adv, 0), oth: toNum(o.oth, 0), date: o.date || "", base: toNum(o.base, 0), total: toNum(o.total, 0) }; });
   const memo = {}; Object.keys(mm).forEach(k => { const v = mm[k]; memo[k] = typeof v === "number" ? v : (toNum(v, null) != null && /^[\d.,\s-]+$/.test(String(v)) ? toNum(v, 0) : v); });
-  DATA = { asOn: st.asOn ? toIso(st.asOn) : isoOf(new Date()), bills: bills, memo: memo };
-  n.settings = { asOn: DATA.asOn, credit: toNum(st.credit, 30), est: st.est === undefined || st.est === "" ? true : toBool(st.est), showD: st.showD === undefined || st.showD === "" ? true : toBool(st.showD) };
+  // "As on" follows today's date unless someone pinned a date (settings: asOnMode = fixed, asOn = the pinned date).
+  const pinned = st.asOn ? toIso(st.asOn) : "", fixed = String(st.asOnMode == null ? "" : st.asOnMode).trim().toLowerCase() === "fixed" && !!pinned;
+  DATA = { asOn: fixed ? pinned : isoOf(new Date()), bills: bills, memo: memo };
+  n.settings = { asOn: DATA.asOn, asOnMode: fixed ? "fixed" : "today", asOnPinned: pinned, credit: toNum(st.credit, 30), est: st.est === undefined || st.est === "" ? true : toBool(st.est), showD: st.showD === undefined || st.showD === "" ? true : toBool(st.showD) };
   STATIC_FLAGS = raw.flags.map(f => [f.level || "low", f.title, f.detail]);
   S = normalize(n);
   BASE = rowsView();
@@ -969,7 +971,8 @@ function rowsView() {
   S.sas.forEach(p => { v.sa_req[p.id] = pick(Object.assign({}, p, { lotIds: (p.lotIds || []).join(",") }), TABS.sa_req); });
   S.srecs.forEach(p => { v.sa_rec[p.id] = pick(p, TABS.sa_rec); });
   Object.keys(S.overrides).forEach(id => { v.overrides[id] = pick(Object.assign({ billId: id }, S.overrides[id]), TABS.overrides); });
-  ["asOn", "credit", "est", "showD"].forEach(k => { v.settings[k] = { key: k, value: S.settings[k] }; });
+  ["credit", "est", "showD", "asOnMode"].forEach(k => { v.settings[k] = { key: k, value: S.settings[k] }; });
+  v.settings.asOn = { key: "asOn", value: S.settings.asOnPinned || "" };   // the pinned date; unused while following today
   return JSON.parse(JSON.stringify(v));
 }
 function diffViews(a, b) {
@@ -4072,7 +4075,8 @@ async function makePack(id) {
 /* ---------- ui wiring ---------- */
 let toastT = null;
 function toast(t) { const el = $("#toast"); el.textContent = t; el.classList.add("show"); clearTimeout(toastT); toastT = setTimeout(() => el.classList.remove("show"), 2200); }
-function syncSettings() { $("#showD").checked = showD(); $("#asOn").value = S.settings.asOn; $("#credit").value = S.settings.credit; $("#est").checked = !!S.settings.est; }
+function syncSettings() { $("#showD").checked = showD(); $("#asOn").value = S.settings.asOn;
+  const fixedOn = S.settings.asOnMode === "fixed"; $("#asOnNote").textContent = fixedOn ? "fixed date" : "today"; $("#asOnNote").style.color = fixedOn ? "var(--pi)" : ""; $("#btnToday").classList.toggle("hide", !fixedOn); $("#credit").value = S.settings.credit; $("#est").checked = !!S.settings.est; }
 function showTab(name) {
   $$("#tabs button").forEach(x => x.classList.toggle("on", x.dataset.tab === name));
   const tb = $('#tabs button[data-tab="' + name + '"] .tl'); if (tb) $("#pgTitle").textContent = tb.textContent;
@@ -4088,7 +4092,11 @@ function toggleTheme() { const t = curTheme() === "dark" ? "light" : "dark"; doc
 function wire() {
   $("#btnTheme").onclick = toggleTheme; drawThemeBtn();
   $$("#tabs button").forEach(b => b.onclick = () => showTab(b.dataset.tab));
-  $("#asOn").onchange = e => { if (e.target.value) { S.settings.asOn = e.target.value; persist(); renderAll(); } };
+  $("#asOn").onchange = e => {
+    const v = e.target.value; if (!v) return;
+    if (v === isoOf(new Date())) S.settings.asOnMode = "today"; else { S.settings.asOnMode = "fixed"; S.settings.asOnPinned = v; }
+    S.settings.asOn = v; syncSettings(); persist(); renderAll();
+  };
   $("#credit").onchange = e => { S.settings.credit = Math.max(0, +e.target.value || 0); persist(); renderAll(); };
   $("#est").onchange = e => { S.settings.est = e.target.checked; persist(); renderAll(); };
   $("#btnUndo").onclick = undo;
@@ -4100,7 +4108,7 @@ function wire() {
   });
   $("#showD").onchange = e => { S.settings.showD = e.target.checked; persist(); renderAll(); };
   $("#btnDBill").onclick = () => openDirectBill(null);
-  $("#btnToday").onclick = () => { S.settings.asOn = isoOf(new Date()); syncSettings(); persist(); renderAll(); };
+  $("#btnToday").onclick = () => { S.settings.asOnMode = "today"; S.settings.asOn = isoOf(new Date()); syncSettings(); persist(); renderAll(); };
   ["fClient", "fStatus", "fBucket", "fSpecial", "fOpen", "fSort"].forEach(id => { $("#" + id).oninput = renderBills; $("#" + id).onchange = renderBills; });
   $("#fSearch").oninput = renderBills;   // no onchange: it fires on blur and re-drew the table under the click, swallowing the first click on a row button
   $("#fNotes").onchange = e => { ALLNOTES = e.target.checked; renderAll(); };
