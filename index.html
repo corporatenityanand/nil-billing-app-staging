@@ -277,6 +277,7 @@ nav .cnt:empty{display:none}
 /* Table */
 table{font-size:13.5px}
 th,td{padding:9px 10px;border-bottom:1px solid var(--line)}
+th.srt{cursor:pointer;user-select:none;white-space:nowrap}th.srt:hover{color:var(--text,inherit)}th.srt::after{content:" \2195";opacity:.35;font-size:10px}th.srt.up::after{content:" \25B2";opacity:1}th.srt.dn::after{content:" \25BC";opacity:1}
 th{height:40px;font-size:12.5px;font-weight:500;text-transform:none;letter-spacing:0;color:var(--muted);background:var(--surface)}
 td{font-variant-numeric:tabular-nums}
 tbody tr:hover td{background:color-mix(in srgb,var(--surface2) 55%,transparent)}
@@ -4271,6 +4272,58 @@ function init() {
   if (!CFG.clientId || !CFG.sheetId) { $("#btnSignIn").disabled = true; gateMsg("Setup needed: fill in clientId and sheetId in config.js (see docs/DEPLOY.md).", true); }
 }
 init();
+})();
+
+// ---- Sort any table by clicking a column header (asc / desc / back to normal). Kept across re-renders. ----
+(function () {
+  const SORT = {};   // table key -> { col, dir }
+  const NOSORT = ".cktbl,.bqtbl,.rwtbl,.rqtbl,.paytbl";   // edit grids and the payment-timing chart table stay as built
+  const sortable = t => t.tHead && t.tBodies[0] && !t.matches(NOSORT) && !t.closest(".modal,#modalbg") && !t.tBodies[0].querySelector("input,select,textarea");
+  const keyOf = t => { const h = t.parentElement && t.parentElement.closest("[id]"); const all = h ? Array.from(h.querySelectorAll("table")) : []; return (h ? h.id : "page") + ":" + all.indexOf(t); };
+  const val = td => {
+    if (!td) return null;
+    const x = td.textContent.replace(/[~₹,%\s]|\bd\b/g, "").trim();
+    if (!x || x === "-") return null;
+    let m = x.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2,4})/);
+    if (m) return +((m[3].length === 2 ? "20" + m[3] : m[3]) + m[2].padStart(2, "0") + m[1].padStart(2, "0"));
+    m = x.match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (m) return +(m[1] + m[2] + m[3]);
+    m = x.match(/^-?\d+(\.\d+)?/);
+    if (m && /^-?\d+(\.\d+)?(L|Cr|k)?$/i.test(x)) return parseFloat(x) * ({ l: 1e5, cr: 1e7, k: 1e3 }[(x.match(/(L|Cr|k)$/i) || [""])[0].toLowerCase()] || 1);
+    return td.textContent.trim().toLowerCase();
+  };
+  function apply(t) {
+    const st = SORT[keyOf(t)], tb = t.tBodies[0], ths = Array.from(t.tHead.rows[0].cells);
+    ths.forEach((th, i) => { if (th.textContent.trim()) th.classList.add("srt"); th.classList.toggle("up", !!st && st.col === i && st.dir > 0); th.classList.toggle("dn", !!st && st.col === i && st.dir < 0); });
+    const groups = [], tail = [];
+    Array.from(tb.rows).forEach(r => {
+      if (r.classList.contains("tot")) tail.push(r);
+      else if (r.classList.contains("noterow") && groups.length) groups[groups.length - 1].rows.push(r);
+      else groups.push({ rows: [r] });
+    });
+    groups.forEach((g, i) => { if (g.rows[0].dataset.ord === undefined) g.rows[0].dataset.ord = i; g.ord = +g.rows[0].dataset.ord; g.v = st ? val(g.rows[0].cells[st.col]) : null; });
+    groups.sort((a, b) => {
+      if (!st) return a.ord - b.ord;
+      if (a.v === null || b.v === null) return (a.v === null) - (b.v === null) || a.ord - b.ord;   // blanks always last
+      const c = typeof a.v === "number" && typeof b.v === "number" ? a.v - b.v : String(a.v).localeCompare(String(b.v), "en", { numeric: true });
+      return c * st.dir || a.ord - b.ord;
+    });
+    groups.forEach(g => g.rows.forEach(r => tb.appendChild(r))); tail.forEach(r => tb.appendChild(r));
+  }
+  document.addEventListener("click", e => {
+    const th = e.target.closest("thead th"); if (!th || e.target.closest("button,input,select,a")) return;
+    const t = th.closest("table"); if (!sortable(t) || !th.textContent.trim()) return;
+    const k = keyOf(t), col = th.cellIndex, st = SORT[k];
+    if (!st || st.col !== col) {   // first click: text A to Z, numbers and dates largest first
+      const sample = Array.from(t.tBodies[0].rows).map(r => val(r.cells[col])).find(v => v !== null);
+      SORT[k] = { col: col, dir: typeof sample === "number" ? -1 : 1 };
+    } else if (!st.flipped) { st.dir = -st.dir; st.flipped = true; }   // second click: the other way
+    else delete SORT[k];   // third click: back to the normal order
+    apply(t);
+  });
+  const mark = root => (root.matches && root.matches("table") ? [root] : Array.from(root.querySelectorAll ? root.querySelectorAll("table") : [])).forEach(t => { if (sortable(t)) apply(t); });
+  new MutationObserver(ms => ms.forEach(m => m.addedNodes.forEach(n => { if (n.nodeType === 1 && n.nodeName !== "TR") mark(n); }))).observe(document.body, { childList: true, subtree: true });
+  mark(document.body);
 })();
 </script>
 </body>
