@@ -798,7 +798,7 @@ const TABS = {
   lot_docs: ["id", "lotId", "item", "level", "status", "due", "link", "verBy", "verAt", "note", "ord"],
   sa_req: ["id", "woId", "no", "date", "lotIds", "pct", "base", "amt", "status", "subOn", "certAmt", "certOn", "paidOn", "recMonths", "note"],
   sa_rec: ["id", "saId", "lotId", "date", "qty", "amt", "note"],
-  bill_docs: ["id", "pipeId", "woId", "cat", "item", "owner", "due", "status", "link", "blocks", "note", "doneOn", "doneBy"],
+  bill_docs: ["id", "pipeId", "woId", "cat", "item", "owner", "due", "status", "link", "blocks", "note", "doneOn", "doneBy", "billId"],
   overrides: ["billId", "status", "billno", "tds", "ret", "adv", "oth", "date", "base", "total"],
   settings: ["key", "value"],
   meta: ["key", "value"],
@@ -807,7 +807,7 @@ const TABS = {
 };
 const KEY = { bills: "id", proformas: "id", direct_bills: "id", receipts: "id", advances: "id", boq: "id", work_log: "id", commitments: "id", pipeline: "id", work_orders: "id", wo_checks: "id", bill_docs: "id", ra_lines: "id", adv_bills: "id", requisites: "id", mat_types: "id", mat_docs: "id", rate_appr: "id", mat_lots: "id", lot_docs: "id", sa_req: "id", sa_rec: "id", overrides: "billId", settings: "key" };
 const AUTO_TABS = ["advances", "boq", "work_log", "commitments", "pipeline", "work_orders", "wo_checks", "bill_docs", "ra_lines", "adv_bills", "requisites", "mat_types", "mat_docs", "rate_appr", "mat_lots", "lot_docs", "sa_req", "sa_rec"];   // added after the first Sheets were made: created on first load if missing
-const AUTO_COLS = { overrides: ["date", "base", "total"], pipeline: ["woId", "seq", "periodFrom", "periodTo", "folder"], work_orders: ["saPct", "saBase", "saRecMonths", "saPending", "wbTol"] };   // columns added later: appended to the header row on first load if missing
+const AUTO_COLS = { overrides: ["date", "base", "total"], pipeline: ["woId", "seq", "periodFrom", "periodTo", "folder"], work_orders: ["saPct", "saBase", "saRecMonths", "saPending", "wbTol"], bill_docs: ["billId"] };   // columns added later: appended to the header row on first load if missing
 const EDITABLE = Object.keys(KEY);   // meta, flags: read-only here; audit: append-only
 const NUMC = { base: 1, total: 1, ret: 1, adv: 1, oth: 1, tds: 1, pay: 1, held: 1, amt: 1, pct: 1, payAdj: 1, rate: 1, qty: 1, retPct: 1, dlp: 1, tdsPct: 1, dueDay: 1, prevQty: 1, ord: 1, basicRate: 1, altRate: 1, gstPct: 1, invRate: 1, wbNet: 1, certAmt: 1, recMonths: 1 };
 const BOOLC = { dateEst: 1, deleted: 1, blocks: 1, req: 1, exp: 1, saOk: 1 };
@@ -1177,7 +1177,10 @@ function upPlace(kind, id) {
     return { rec: a, nm: "Rate approval " + ((mtOf(a.mtId) || {}).name || ""), parts: contractParts(w.client, w).concat(["04 Materials", "Rate approvals"]), sub: "", w: w };
   }
   if (kind === "doc") {
-    const d = S.bdocs.filter(y => y.id === id)[0], x = d && S.pipe.filter(y => y.id === d.pipeId)[0]; if (!x) return null;
+    const d = S.bdocs.filter(y => y.id === id)[0]; if (!d) return null;
+    const bb = d.billId ? BILLS.filter(y => y.id === d.billId)[0] : null;
+    if (bb) { const c = billCtx(bb), bw = woOf(d.woId || c.woId); return { rec: d, parts: contractParts(bb.client, bw).concat(["03 RA bills", billFolderName(c)]), sub: docCatFolder(d.cat), w: bw }; }
+    const x = S.pipe.filter(y => y.id === d.pipeId)[0]; if (!x) return null;
     const w = woOf(x.woId);
     return { rec: d, pipe: x, parts: contractParts(x.client, w).concat(["03 RA bills", billFolderName(x)]), sub: docCatFolder(d.cat), w: w };
   }
@@ -1833,29 +1836,62 @@ function docBadge(x) {
   const done = ds.filter(d => d.status === "done").length, miss = ds.filter(d => d.blocks && d.status === "open").length;
   return '<button class="small" data-act="pldocs" data-id="' + esc(x.id) + '">Documents ' + done + "/" + ds.length + (miss ? ' <span style="color:var(--bad)">&middot; ' + miss + " required missing</span>" : done === ds.length ? " &#10003;" : "") + "</button>";
 }
-function openDocs(pipeId) {
-  const x = S.pipe.filter(y => y.id === pipeId)[0]; if (!x) return;
-  const w = woOf(x.woId), ds = plDocs(x.id), owners = knownOwners();
-  openModal("<h2>Documents for this bill</h2>" + '<div class="sub" style="margin-bottom:8px">' + esc(x.client) + " &middot; " + esc(x.desc || "") + (w ? " &middot; " + esc(woLabel(w)) : "") + (x.target ? " &middot; submit by " + dmy(x.target) : "") + "</div>" +
-    '<div class="sub" style="margin-bottom:8px">Upload puts the file in Google Drive: <code>' + esc(upFolderLabel(x)) + "</code>" + (x.folder ? " (" + linkHtml(x.folder).replace("Open file", "open folder") + ")" : "") + "</div>" +
+/* documents on a bill already made (All bills tab): its own rows (bill_docs.billId) plus those of the pipeline entry it was made from */
+const pipeOfBill = id => S.pipe.filter(p => p.billId === id)[0];
+function billDocs(id) { const p = pipeOfBill(id); return S.bdocs.filter(d => d.billId === id || (p && d.pipeId === p.id)); }
+const BD_STD = [["Tax invoice", "Invoice"], ["Measurement sheet / JMR", "Measurement"], ["Abstract of measurement", "Measurement"], ["Work done certificate", "Compliance"], ["Compliance documents", "Compliance"]];
+function billDocBtn(b) {
+  if (b.status === "Adv") return "";
+  const ds = billDocs(b.id).filter(d => d.status !== "na"), done = ds.filter(d => d.status === "done").length;
+  return ' <button class="small" data-act="bdocs" data-id="' + esc(b.id) + '" title="Invoice, measurement and compliance papers for this bill">' + (ds.length ? "Docs " + done + "/" + ds.length + (done === ds.length ? " &#10003;" : "") : "Docs") + "</button>";
+}
+function billCtx(b) {   // where a made bill's documents go: its work order's folder if one is known, else the client's "Without work order"
+  const p = pipeOfBill(b.id), d = S.bdocs.filter(y => y.billId === b.id && y.woId)[0], w = woOf((p && p.woId) || (d && d.woId) || "");
+  return { client: b.client, desc: [b.billno || "", b.seq || ""].join(" ").trim() || b.type || "Bill", seq: b.seq, periodTo: b.date, woId: w ? w.id : "", target: "" };
+}
+function billFolderLabel(b) { const c = billCtx(b); return [CFG.driveRoot ? "(shared folder)" : CFG.env && CFG.env !== "production" ? "NIL Contracts (" + CFG.env + ")" : "NIL Contracts"].concat(contractParts(c.client, woOf(c.woId)), ["03 RA bills", billFolderName(c)]).join(" / "); }
+function openDocs(pipeId, billId) {
+  const b = billId ? BILLS.filter(y => y.id === billId)[0] : null;
+  const x = b ? billCtx(b) : S.pipe.filter(y => y.id === pipeId)[0]; if (!x) return;
+  const w = woOf(x.woId), ds = b ? billDocs(b.id) : plDocs(x.id), owners = knownOwners();
+  const have = ds.map(d => norm(d.item)), std = b ? BD_STD.filter(r => have.indexOf(norm(r[0])) < 0) : [];
+  const wos = b && !w ? S.wos.filter(o => norm(o.client) === norm(b.client) && woChecks(o.id).some(c => c.phase === "bill")) : [];
+  const head = b ? esc(b.client) + " &middot; " + (b.status === "PI" ? "proforma " : "") + esc(b.billno || "-") + " " + esc(b.seq || "") + " &middot; " + dmy(b.date) + " &middot; " + fmt(b.total) + (w ? " &middot; " + esc(woLabel(w)) : "")
+    : esc(x.client) + " &middot; " + esc(x.desc || "") + (w ? " &middot; " + esc(woLabel(w)) : "") + (x.target ? " &middot; submit by " + dmy(x.target) : "");
+  openModal("<h2>Documents for this bill</h2>" + '<div class="sub" style="margin-bottom:8px">' + head + "</div>" +
+    '<div class="sub" style="margin-bottom:8px">Upload puts the file in Google Drive: <code>' + esc(b ? billFolderLabel(b) : upFolderLabel(x)) + "</code>" + (!b && x.folder ? " (" + linkHtml(x.folder).replace("Open file", "open folder") + ")" : "") + ". Or paste a link to a file you already have.</div>" +
     (ds.length ? '<div class="tblwrap"><table class="cktbl"><thead><tr><th class="l">Document</th><th class="l">Who</th><th class="l">Status</th><th class="l">File</th></tr></thead><tbody>' + ds.map(d => '<tr data-doc="' + esc(d.id) + '"><td class="l">' + esc(d.item) + (d.blocks ? ' <span class="tag pi">required</span>' : "") + '</td><td class="l"><input type="text" class="dOwner" list="dOwners" value="' + esc(d.owner) + '" style="width:110px"></td><td class="l"><select class="dSt">' + Object.keys(CK_ST).map(k => '<option value="' + k + '"' + (k === d.status ? " selected" : "") + ">" + CK_ST[k] + "</option>").join("") + '</select></td><td class="l"><button class="small primary" data-act="upl" data-k="doc" data-id="' + esc(d.id) + '">Upload</button> <span data-up="' + esc(d.id) + '">' + linkHtml(d.link).replace("Open file", "open") + '</span><div><input type="text" class="dLink" value="' + esc(d.link) + '" placeholder="or paste a link" style="width:170px;margin-top:4px"></div></td></tr>').join("") + '</tbody></table></div><datalist id="dOwners">' + owners.map(o => '<option value="' + esc(o) + '">').join("") + "</datalist>"
-      : '<div class="help">' + (w ? "This work order has no Every RA bill items yet. Add them on the Work orders tab, or add one here." : "Link this bill to its work order (Edit) to get the contract's document list, or add documents one by one.") + "</div>") +
-    '<div class="form" style="margin-top:10px"><label style="grid-column:1/-1">Add a document<input type="text" id="dNew" placeholder="e.g. Rolling margin certificate"></label></div>' +
+      : '<div class="help">' + (b ? "No documents on this bill yet. Tick the ones it has below and Save, then Upload each file or paste its link." : w ? "This work order has no Every RA bill items yet. Add them on the Work orders tab, or add one here." : "Link this bill to its work order (Edit) to get the contract's document list, or add documents one by one.") + "</div>") +
+    (std.length ? '<div style="margin-top:10px"><div class="sub" style="margin-bottom:4px">Add to this bill:</div><div style="display:flex;flex-wrap:wrap;gap:6px 14px">' + std.map((r, i) => '<label style="display:flex;gap:6px;align-items:center;font-weight:400"><input type="checkbox" class="dStd" data-i="' + i + '">' + esc(r[0]) + "</label>").join("") + "</div></div>" : "") +
+    (wos.length ? '<div class="form" style="margin-top:10px"><label style="grid-column:1/-1">Or take the list from a work order <span class="sub">(its Every RA bill items; files then go to that contract&#39;s folder)</span><select id="dWo"><option value="">No</option>' + wos.map(o => '<option value="' + esc(o.id) + '">' + esc(woLabel(o)) + "</option>").join("") + "</select></label></div>" : "") +
+    '<div class="form" style="margin-top:10px"><label style="grid-column:1/-1">Add a document' + (b ? " by name" : "") + '<input type="text" id="dNew" placeholder="e.g. Rolling margin certificate"></label></div>' +
     '<div id="dMsg" style="font-size:13px;font-weight:600;color:var(--bad)"></div><div style="margin-top:12px;display:flex;gap:8px;justify-content:flex-end"><button id="mCancel">Cancel</button><button class="primary" id="mSave">Save</button></div>');
   $("#modal").classList.add("wide");
   $("#mCancel").onclick = closeModal;
   $("#mSave").onclick = () => {
     const bad = $$("#modal tr[data-doc] .dLink").filter(i => i.value.trim() && !/^https?:\/\//i.test(i.value.trim()));
     if (bad.length) { bad[0].classList.add("bad"); $("#dMsg").textContent = "File links should start with https://"; return; }
+    let added = 0;
     $$("#modal tr[data-doc]").forEach(tr => {
       const d = S.bdocs.filter(y => y.id === tr.dataset.doc)[0]; if (!d) return;
-      const st = $(".dSt", tr).value;
-      d.owner = $(".dOwner", tr).value.trim(); d.link = $(".dLink", tr).value.trim();
-      if (st !== d.status) { d.status = st; d.doneOn = st === "done" ? isoOf(new Date()) : ""; d.doneBy = st === "done" && USER ? USER.email : ""; }
+      const st = $(".dSt", tr).value, ln = $(".dLink", tr).value.trim();
+      d.owner = $(".dOwner", tr).value.trim();
+      const ns = b && ln && ln !== d.link && st === "open" ? "done" : st;   // a link pasted on a made bill means the paper is there
+      d.link = ln;
+      if (ns !== d.status) { d.status = ns; d.doneOn = ns === "done" ? isoOf(new Date()) : ""; d.doneBy = ns === "done" && USER ? USER.email : ""; }
     });
+    const push = (item, cat, extra) => { S.bdocs.push(Object.assign({ id: uid(), pipeId: b ? "" : x.id, billId: b ? b.id : "", woId: x.woId || "", cat: cat || "", item: item, owner: "", due: x.target || "", status: "open", link: "", blocks: false, note: "", doneOn: "", doneBy: "" }, extra || {})); added++; };
+    $$("#modal .dStd").forEach(c => { if (c.checked) { const r = std[+c.dataset.i]; push(r[0], r[1]); } });
+    const wsel = $("#dWo") && $("#dWo").value;
+    if (wsel) {
+      S.bdocs.forEach(d => { if (d.billId === b.id && !d.woId) d.woId = wsel; });
+      const got = S.bdocs.filter(d => d.billId === b.id).map(d => norm(d.item));
+      woChecks(wsel).filter(c => c.phase === "bill" && got.indexOf(norm(c.item)) < 0).forEach(c => push(c.item, c.cat, { woId: wsel, owner: c.owner || "", blocks: !!c.blocks }));
+    }
     const nv = $("#dNew").value.trim();
-    if (nv) S.bdocs.push({ id: uid(), pipeId: x.id, woId: x.woId || "", cat: "", item: nv, owner: "", due: x.target || "", status: "open", link: "", blocks: false, note: "", doneOn: "", doneBy: "" });
-    persist(); closeModal(); renderAll(); toast("Documents saved");
+    if (nv) push(nv, "");
+    persist(); closeModal(); renderAll(); toast("Documents saved" + (added ? ", " + added + " added" : ""));
+    if (b && added) openDocs(null, b.id);   // straight back in, so the files can be uploaded
   };
 }
 /* moving a bill to Ready or Submitted with required documents open asks first */
@@ -2590,7 +2626,7 @@ function renderBills() {
     h += "<tr><td>" + esc(b.client) + (b.src !== "NIL" ? ' <span class="tag">' + esc(b.src) + "</span>" : "") + '</td><td class="l">' + esc(b.billno || "-") + " " + esc(b.seq) + tags + '</td><td class="l">' + esc(b.type) + '</td><td class="hm">' + (b.dateEst ? "~" : "") + dmy(b.date) + '</td><td class="hm">' + (b.dateEst ? "~" : "") + b.days + ' d</td><td class="hm">' + fmt(b.total) + '</td><td class="hm">' + fmt(b.ded) + '</td><td class="hm">' + fmt(b.paid) + '</td><td class="hm ' + (b.bal < 0 ? "neg" : "") + '"><b>' + fmt(b.bal) + '</b></td><td>' + noteBtn(b) +
       '<button class="small" data-act="rcpt" data-id="' + esc(b.id) + '">Receipt</button>' + fuBtn(b) +
       (b.status === "PI" ? ' <button class="small" data-act="inv" data-id="' + esc(b.id) + '">Make tax invoice</button>' : "") +
-      ' <button class="small" data-act="edit" data-id="' + esc(b.id) + '">Edit</button>' + "</td></tr>" + noteRow(b, 10);
+      billDocBtn(b) + ' <button class="small" data-act="edit" data-id="' + esc(b.id) + '">Edit</button>' + "</td></tr>" + noteRow(b, 10);
   });
   h += '<tr class="tot"><td>' + rows.length + ' bills</td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td class="hm">' + fmt(sum) + "</td><td></td></tr></tbody></table>";
   $("#billsTbl").innerHTML = h;
@@ -4176,6 +4212,7 @@ function wire() {
     if (act === "tkdone") { tickCheck(id, true); return; }
     if (act === "tkdoc") { tickDoc(id); return; }
     if (act === "pldocs") { openDocs(id); return; }
+    if (act === "bdocs") { openDocs(null, id); return; }
     if (act === "upl") { pickUpload(t.dataset.k, id); return; }
     if (act === "upretry") { if (UP_TARGET && UP_TARGET.id === id) runUpload(true); return; }
     if (act === "rwnew") { openWizard(!$("#tab-wo").classList.contains("hide") ? WO_SEL : null); return; }
